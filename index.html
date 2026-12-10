@@ -52,6 +52,11 @@
   table.sets td { padding: 4px; }
   table.sets input { padding: 8px; text-align: center; }
   .setnum { width: 32px; color: var(--muted); text-align: center; }
+  .prev { color: var(--muted); font-size: 13px; text-align: center; white-space: nowrap; padding: 8px 2px; }
+  .routine { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .routine:last-of-type { border-bottom: 0; }
+  .routine .info { flex: 1; min-width: 0; }
+  .routine .info div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pr { color: var(--gold); font-size: 12px; font-weight: 700; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
   .chip { background: var(--card2); border: 1px solid var(--border); color: var(--text); border-radius: 999px;
@@ -106,10 +111,11 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 function freshDB() {
   return { version: 1, unit: 'lb', exercises: DEFAULT_EXERCISES.map(([name, cat]) => ({ id: uid(), name, cat })),
-    workouts: [], active: null };
+    workouts: [], routines: [], active: null };
 }
 let db;
 try { db = JSON.parse(localStorage.getItem(KEY)) || freshDB(); } catch { db = freshDB(); }
+if (!Array.isArray(db.routines)) db.routines = [];
 function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
 save();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
@@ -163,9 +169,20 @@ function prsFor(exId) {
   }
   return pr;
 }
+// Most recent finished session for an exercise, optionally ignoring one workout id.
+function lastSessionFor(exId, skipWid) {
+  const s = sessionsFor(exId).filter(x => x.wid !== skipWid);
+  return s.length ? s[s.length - 1] : null;
+}
 function lastSetsFor(exId) {
-  const s = sessionsFor(exId);
-  return s.length ? s[s.length - 1].sets : null;
+  const s = lastSessionFor(exId);
+  return s ? s.sets : null;
+}
+// Sets for a new session: copy last time's weights/reps, else `n` blank rows.
+function setsFromLast(exId, n = 1) {
+  const last = lastSetsFor(exId);
+  return last ? last.map(s => ({ weight: s.weight, reps: s.reps, done: false }))
+              : Array.from({ length: n }, () => ({ weight: '', reps: '', done: false }));
 }
 
 // ---------- Routing ----------
@@ -186,12 +203,29 @@ function renderWorkout() {
   if (!a) {
     const recent = db.workouts.slice(-1)[0];
     v.innerHTML = `
-      <div class="card"><h2>Ready to train?</h2>
-        <p class="muted">Start a session, add exercises, and log each set's weight and reps.</p>
-        <button class="btn block" id="start">Start workout</button>
+      <div class="card"><h2>My routines</h2>
+        ${db.routines.length ? '' : '<p class="muted small">Save a routine like Push day or Leg day and start it with one tap. Each exercise fills in with what you did last time.</p>'}
+        <div id="routines"></div>
+        <button class="btn ghost block" id="newr" style="margin-top:8px">+ New routine</button>
+      </div>
+      <div class="card"><h2>Or start fresh</h2>
+        <button class="btn ghost block" id="start">Start empty workout</button>
         ${recent ? `<button class="btn ghost block" id="repeat" style="margin-top:8px">Repeat last (${esc(recent.name || fmtDate(recent.date))})</button>` : ''}
       </div>
       ${weekSummaryHTML()}`;
+    const rl = $('#routines');
+    db.routines.forEach(r => {
+      const lastDone = [...db.workouts].reverse().find(w => w.routineId === r.id);
+      const d = document.createElement('div'); d.className = 'routine';
+      d.innerHTML = `<div class="info"><b>${esc(r.name)}</b>
+          <div class="muted small">${r.exercises.map(e => esc(exById(e.exId).name)).join(', ') || 'No exercises yet'}</div>
+          <div class="muted small">${lastDone ? 'Last done ' + shortDate(lastDone.date) : 'Not done yet'}</div></div>
+        <button class="icon" data-edit>✎</button><button class="btn" data-go style="padding:10px 14px">Start</button>`;
+      $('[data-go]', d).onclick = () => startRoutine(r);
+      $('[data-edit]', d).onclick = () => editRoutine(r);
+      rl.appendChild(d);
+    });
+    $('#newr').onclick = () => editRoutine(null);
     $('#start').onclick = () => startWorkout();
     if (recent) $('#repeat').onclick = () => startWorkout(recent);
     return;
@@ -205,6 +239,7 @@ function renderWorkout() {
     </div>
     <div id="exlist"></div>
     <button class="btn ghost block" id="addex">+ Add exercise</button>
+    <button class="btn ghost block" id="saver" style="margin-top:8px">${a.routineId && db.routines.some(r => r.id === a.routineId) ? '💾 Update routine with these exercises' : '💾 Save as routine'}</button>
     <div class="row" style="margin-top:12px">
       <button class="btn danger" id="discard" style="flex:1">Discard</button>
       <button class="btn green" id="finish" style="flex:2">Finish workout</button>
@@ -213,11 +248,9 @@ function renderWorkout() {
   const list = $('#exlist');
   a.exercises.forEach((ex, i) => list.appendChild(exerciseCard(ex, i, a)));
   $('#addex').onclick = () => pickExercise(id => {
-    const last = lastSetsFor(id);
-    const sets = last ? last.map(s => ({ weight: s.weight, reps: s.reps, done: false }))
-                      : [{ weight: '', reps: '', done: false }];
-    a.exercises.push({ exId: id, sets }); save(); render();
+    a.exercises.push({ exId: id, sets: setsFromLast(id) }); save(); render();
   });
+  $('#saver').onclick = () => saveWorkoutAsRoutine(a);
   $('#discard').onclick = () => { if (confirm('Discard this workout?')) { db.active = null; save(); render(); } };
   $('#finish').onclick = finishWorkout;
 }
@@ -225,20 +258,23 @@ function renderWorkout() {
 function exerciseCard(ex, i, w) {
   const e = exById(ex.exId);
   const pr = prsFor(ex.exId);
-  const last = lastSetsFor(ex.exId);
+  const lastS = lastSessionFor(ex.exId, w.id);
+  const last = lastS ? lastS.sets : null;
   const card = document.createElement('div'); card.className = 'card';
   card.innerHTML = `
     <div class="row between"><h3>${esc(e.name)}</h3>
       <div><button class="icon" data-act="up">↑</button><button class="icon" data-act="rm">✕</button></div></div>
-    <div class="muted small">${last ? 'Last: ' + last.map(s => `${fmtN(num(s.weight))}×${s.reps}`).join(', ') : 'First time logging this'}
+    <div class="muted small">${lastS ? `Last time (${shortDate(lastS.date)}): ${last.length} sets · ${fmtN(Math.round(lastS.vol))} ${db.unit} volume` : 'First time logging this'}
       ${pr ? ` · Best e1RM ${fmtN(round(pr.e1rm))}` : ''}</div>
-    <table class="sets"><thead><tr><th class="setnum">#</th><th>${db.unit}</th><th>Reps</th><th></th><th></th></tr></thead><tbody></tbody></table>
+    <table class="sets"><thead><tr><th class="setnum">#</th><th style="text-align:center">Last</th><th>${db.unit}</th><th>Reps</th><th></th><th></th></tr></thead><tbody></tbody></table>
     <button class="btn ghost block" data-act="add" style="margin-top:8px;padding:8px">+ Add set</button>`;
   const tb = $('tbody', card);
   ex.sets.forEach((s, j) => {
     const tr = document.createElement('tr'); if (s.done) tr.className = 'done-row';
     const isPR = s.done && pr && e1rm(num(s.weight), num(s.reps)) > pr.e1rm + 1e-9;
+    const ps = last && last[j];
     tr.innerHTML = `<td class="setnum">${j + 1}${isPR ? '<div class="pr">PR</div>' : ''}</td>
+      <td class="prev" data-prev>${ps ? `${fmtN(num(ps.weight))}×${ps.reps}` : '—'}</td>
       <td><input inputmode="decimal" value="${esc(s.weight)}" data-f="weight"></td>
       <td><input inputmode="numeric" value="${esc(s.reps)}" data-f="reps"></td>
       <td style="width:44px"><button class="check ${s.done ? 'on' : ''}">✓</button></td>
@@ -249,6 +285,7 @@ function exerciseCard(ex, i, w) {
       s.done = !s.done; save(); render();
     };
     $('[data-del]', tr).onclick = () => { ex.sets.splice(j, 1); save(); render(); };
+    if (ps) $('[data-prev]', tr).onclick = () => { s.weight = ps.weight; s.reps = ps.reps; save(); render(); };
     tb.appendChild(tr);
   });
   card.querySelector('[data-act=add]').onclick = () => {
@@ -268,6 +305,70 @@ function startWorkout(template) {
     exercises: template ? template.exercises.map(e => ({ exId: e.exId,
       sets: e.sets.filter(s => s.done).map(s => ({ weight: s.weight, reps: s.reps, done: false })) })) : [] };
   save(); render();
+}
+function startRoutine(r) {
+  if (db.active) { toast('Finish or discard your current workout first'); return; }
+  db.active = { id: uid(), date: new Date().toISOString(), started: new Date().toISOString(), name: r.name, routineId: r.id,
+    exercises: r.exercises.map(e => ({ exId: e.exId, sets: setsFromLast(e.exId, e.sets || 3) })) };
+  save(); render();
+}
+function saveWorkoutAsRoutine(a) {
+  if (!a.exercises.length) { toast('Add some exercises first'); return; }
+  const exs = a.exercises.map(e => ({ exId: e.exId, sets: Math.max(1, e.sets.length) }));
+  const existing = db.routines.find(r => r.id === a.routineId);
+  if (existing) {
+    if (!confirm(`Replace the exercises in "${existing.name}" with this workout's?`)) return;
+    existing.exercises = exs; save(); toast(`Updated "${existing.name}"`); render(); return;
+  }
+  const name = prompt('Routine name (e.g. Push day):', a.name || '');
+  if (!name || !name.trim()) return;
+  const r = { id: uid(), name: name.trim(), exercises: exs };
+  db.routines.push(r); a.routineId = r.id; if (!a.name) a.name = r.name;
+  save(); toast(`Saved routine "${r.name}"`); render();
+}
+function editRoutine(orig) {
+  const r = orig ? JSON.parse(JSON.stringify(orig)) : { id: uid(), name: '', exercises: [] };
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  document.body.appendChild(bg);
+  const close = () => { bg.remove(); render(); };
+  bg.onclick = e => { if (e.target === bg) close(); };
+  const draw = () => {
+    bg.innerHTML = `<div class="modal"><div class="row between"><h2>${orig ? 'Edit routine' : 'New routine'}</h2><button class="icon" id="x">✕</button></div>
+      <label>Name</label><input id="rn" placeholder="e.g. Push day, Leg day, Pool day" value="${esc(r.name)}">
+      <label>Exercises</label>
+      <div id="rex">${r.exercises.length ? '' : '<p class="muted small">No exercises yet.</p>'}</div>
+      <button class="btn ghost block" id="radd" style="margin-top:8px">+ Add exercise</button>
+      <div class="row" style="margin-top:14px">
+        ${orig ? '<button class="btn danger" id="rdel" style="flex:1">Delete</button>' : ''}
+        <button class="btn" id="rsave" style="flex:2">Save routine</button></div></div>`;
+    const rex = $('#rex', bg);
+    r.exercises.forEach((e, i) => {
+      const d = document.createElement('div'); d.className = 'routine';
+      d.innerHTML = `<div class="info"><b>${esc(exById(e.exId).name)}</b></div>
+        <span class="muted small">Sets</span><input inputmode="numeric" value="${e.sets}" style="width:52px;text-align:center;padding:6px">
+        <button class="icon" data-up>↑</button><button class="icon" data-rm>✕</button>`;
+      $('input', d).oninput = ev => { e.sets = Math.max(1, Math.min(20, parseInt(ev.target.value) || 1)); };
+      $('[data-up]', d).onclick = () => { if (i > 0) { [r.exercises[i - 1], r.exercises[i]] = [r.exercises[i], r.exercises[i - 1]]; draw(); } };
+      $('[data-rm]', d).onclick = () => { r.exercises.splice(i, 1); draw(); };
+      rex.appendChild(d);
+    });
+    $('#rn', bg).oninput = ev => { r.name = ev.target.value; };
+    $('#x', bg).onclick = close;
+    $('#radd', bg).onclick = () => pickExercise(id => {
+      r.exercises.push({ exId: id, sets: Math.max(1, (lastSetsFor(id) || []).length || 3) }); draw();
+    });
+    $('#rsave', bg).onclick = () => {
+      if (!r.name.trim()) { toast('Give the routine a name'); return; }
+      r.name = r.name.trim();
+      const i = db.routines.findIndex(x => x.id === r.id);
+      if (i >= 0) db.routines[i] = r; else db.routines.push(r);
+      save(); toast(`Saved "${r.name}"`); close();
+    };
+    if (orig) $('#rdel', bg).onclick = () => {
+      if (confirm(`Delete routine "${r.name}"? Your logged workouts stay.`)) { db.routines = db.routines.filter(x => x.id !== r.id); save(); close(); }
+    };
+  };
+  draw();
 }
 function finishWorkout() {
   const a = db.active;
@@ -357,13 +458,20 @@ function showWorkout(id) {
     <div class="row" style="margin-top:14px">
       <button class="btn danger" id="del" style="flex:1">Delete</button>
       <button class="btn ghost" id="edit" style="flex:1">Edit sets</button>
-    </div></div>`;
+    </div>
+    <button class="btn ghost block" id="asr" style="margin-top:8px">💾 Save as routine</button></div>`;
   document.body.appendChild(bg);
   const close = () => { bg.remove(); render(); };
   bg.onclick = e => { if (e.target === bg) close(); };
   $('#x', bg).onclick = close;
   $('#d', bg).onchange = e => { if (e.target.value) { w.date = new Date(e.target.value + 'T12:00:00').toISOString(); save(); } };
   $('#del', bg).onclick = () => { if (confirm('Delete this workout permanently?')) { db.workouts = db.workouts.filter(x => x !== w); save(); close(); } };
+  $('#asr', bg).onclick = () => {
+    const name = prompt('Routine name:', w.name || '');
+    if (!name || !name.trim()) return;
+    db.routines.push({ id: uid(), name: name.trim(), exercises: w.exercises.map(e => ({ exId: e.exId, sets: e.sets.length })) });
+    save(); toast(`Saved routine "${name.trim()}"`);
+  };
   $('#edit', bg).onclick = () => {
     if (db.active) { toast('Finish or discard your current workout first'); return; }
     db.workouts = db.workouts.filter(x => x !== w);
