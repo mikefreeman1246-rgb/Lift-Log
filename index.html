@@ -75,6 +75,15 @@
   .search-res button { display: block; width: 100%; text-align: left; background: none; border: 0;
     border-bottom: 1px solid var(--border); color: var(--text); padding: 12px 4px; font-size: 16px; }
   .search-res button span { color: var(--muted); font-size: 13px; }
+  .mic { position: fixed; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 76px); width: 64px; height: 64px;
+    border-radius: 50%; border: 0; background: var(--accent); color: #fff; font-size: 28px; z-index: 15;
+    box-shadow: 0 4px 16px rgba(0,0,0,.5); }
+  .mic.on { background: var(--danger); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 12px rgba(239,68,68,.25); } }
+  .vfb { position: fixed; left: 12px; right: 92px; bottom: calc(env(safe-area-inset-bottom) + 76px); background: var(--card2);
+    border: 1px solid var(--accent); border-radius: 12px; padding: 10px 12px; z-index: 15; display: none; }
+  .card.cur { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .vtag { font-size: 11px; color: var(--accent); font-weight: 600; margin-left: 6px; }
   .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 90px; background: var(--card2);
     border: 1px solid var(--border); padding: 10px 16px; border-radius: 10px; z-index: 30; }
   .empty { text-align: center; color: var(--muted); padding: 30px 10px; }
@@ -116,6 +125,7 @@ function freshDB() {
 let db;
 try { db = JSON.parse(localStorage.getItem(KEY)) || freshDB(); } catch { db = freshDB(); }
 if (!Array.isArray(db.routines)) db.routines = [];
+if (db.voiceSpeak === undefined) db.voiceSpeak = true;
 function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
 save();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
@@ -251,6 +261,9 @@ function renderWorkout() {
     a.exercises.push({ exId: id, sets: setsFromLast(id) }); save(); render();
   });
   $('#saver').onclick = () => saveWorkoutAsRoutine(a);
+  if (a.exercises.length) curIdx(a);
+  const mic = document.createElement('button'); mic.id = 'mic'; mic.className = 'mic' + (listening ? ' on' : ''); mic.textContent = '🎤';
+  mic.setAttribute('aria-label', 'Voice command'); mic.onclick = startListening; v.appendChild(mic);
   $('#discard').onclick = () => { if (confirm('Discard this workout?')) { db.active = null; save(); render(); } };
   $('#finish').onclick = finishWorkout;
 }
@@ -260,9 +273,9 @@ function exerciseCard(ex, i, w) {
   const pr = prsFor(ex.exId);
   const lastS = lastSessionFor(ex.exId, w.id);
   const last = lastS ? lastS.sets : null;
-  const card = document.createElement('div'); card.className = 'card';
+  const card = document.createElement('div'); card.className = 'card' + (w === db.active && w.cur === i ? ' cur' : '');
   card.innerHTML = `
-    <div class="row between"><h3>${esc(e.name)}</h3>
+    <div class="row between"><h3 data-cur>${esc(e.name)}${w === db.active && w.cur === i ? '<span class="vtag">🎤 voice</span>' : ''}</h3>
       <div><button class="icon" data-act="up">↑</button><button class="icon" data-act="rm">✕</button></div></div>
     <div class="muted small">${lastS ? `Last time (${shortDate(lastS.date)}): ${last.length} sets · ${fmtN(Math.round(lastS.vol))} ${db.unit} volume` : 'First time logging this'}
       ${pr ? ` · Best e1RM ${fmtN(round(pr.e1rm))}` : ''}</div>
@@ -288,6 +301,7 @@ function exerciseCard(ex, i, w) {
     if (ps) $('[data-prev]', tr).onclick = () => { s.weight = ps.weight; s.reps = ps.reps; save(); render(); };
     tb.appendChild(tr);
   });
+  card.querySelector('[data-cur]').onclick = () => { if (w === db.active) { w.cur = i; save(); render(); } };
   card.querySelector('[data-act=add]').onclick = () => {
     const prev = ex.sets[ex.sets.length - 1];
     ex.sets.push({ weight: prev ? prev.weight : '', reps: prev ? prev.reps : '', done: false }); save(); render();
@@ -585,6 +599,11 @@ function renderSettings() {
     <div class="card"><h2>Units</h2><div class="chips">
       ${['lb', 'kg'].map(u => `<button class="chip ${db.unit === u ? 'on' : ''}" data-u="${u}">${u}</button>`).join('')}</div>
       <p class="muted small">Changes the label only. Existing numbers aren't converted.</p></div>
+    <div class="card"><h2>Voice commands</h2>
+      <p class="muted small">Tap the 🎤 button during a workout. ${SR ? 'Speech recognition is available in this browser.' : 'This browser has no built-in speech recognition, so the mic opens a box for your keyboard\'s dictation.'}</p>
+      <div class="chips"><button class="chip ${db.voiceSpeak ? 'on' : ''}" id="vs">🔊 Read back what was logged</button>
+      <button class="chip ${db.voiceTyped ? 'on' : ''}" id="vty">⌨️ Always use keyboard dictation</button></div>
+      ${voiceHelpHTML()}</div>
     <div class="card"><h2>Backup</h2>
       <p class="muted small">Your data lives only on this phone (${db.workouts.length} workouts, ${round(bytes / 1024)} KB). Export a backup regularly.</p>
       <button class="btn block" id="exp">Export backup (JSON)</button>
@@ -594,6 +613,8 @@ function renderSettings() {
     <div class="card"><h2>Exercises</h2><p class="muted small">${db.exercises.length} exercises. Tap to rename or delete.</p>
       <div id="exs"></div></div>
     <div class="card"><button class="btn danger block" id="wipe">Erase all data</button></div>`;
+  $('#vs').onclick = () => { db.voiceSpeak = !db.voiceSpeak; save(); render(); };
+  $('#vty').onclick = () => { db.voiceTyped = !db.voiceTyped; save(); render(); };
   v.querySelectorAll('[data-u]').forEach(b => b.onclick = () => { db.unit = b.dataset.u; save(); render(); });
   $('#exp').onclick = () => download(`liftlog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(db, null, 1), 'application/json');
   $('#csv').onclick = () => {
@@ -639,6 +660,300 @@ function download(name, text, type) {
   a.href = URL.createObjectURL(new Blob([text], { type }));
   a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------- Voice commands ----------
+// Parses phrases like "185 for 8", "3 sets of 10 at 135", "bench press 225 for 5",
+// "set 2 to 190 for 6", "done", "same again", "next exercise", "undo".
+const NUMW = { zero: 0, oh: 0, one: 1, two: 2, to: 2, too: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, eight: 8,
+  nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
+  eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const UNITW = /^(pounds?|lbs?|lb|kilos?|kgs?|kilograms?)$/;
+const REPW = /^(reps?|repetitions?|times)$/;
+
+// Turn spoken number words into digits. "for"/"to"/"two"/"too" only count as numbers when
+// they can't be a connector ("185 for 8" keeps "for").
+function wordsToNumbers(text) {
+  const t = text.toLowerCase().replace(/(\d),(\d{3})/g, '$1$2').replace(/[^a-z0-9.\s-]/g, ' ').replace(/-/g, ' ')
+    .split(/\s+/).filter(Boolean);
+  const out = []; let i = 0;
+  const isNumWord = w => w in NUMW && !['for', 'to', 'too', 'oh'].includes(w);
+  while (i < t.length) {
+    const w = t[i];
+    if (!isNumWord(w) && !(['two'].includes(w))) {
+      // "and a half" / "point five" after a number
+      if (w === 'point' && out.length && /^\d+$/.test(out[out.length - 1]) && t[i + 1] && (t[i + 1] in NUMW || /^\d$/.test(t[i + 1]))) {
+        out[out.length - 1] += '.' + (/^\d$/.test(t[i + 1]) ? t[i + 1] : NUMW[t[i + 1]]); i += 2; continue;
+      }
+      if (w === 'and' && t[i + 1] === 'a' && t[i + 2] === 'half' && out.length && /^\d+$/.test(out[out.length - 1])) {
+        out[out.length - 1] += '.5'; i += 3; continue;
+      }
+      out.push(w); i++; continue;
+    }
+    // Collect a run of number words
+    let total = 0, cur = 0, j = i, parts = [];
+    while (j < t.length && (t[j] in NUMW || t[j] === 'hundred' || t[j] === 'and') && !(t[j] === 'for' || t[j] === 'to' || t[j] === 'too')) {
+      if (t[j] === 'and') { if (!(t[j + 1] in NUMW)) break; j++; continue; }
+      parts.push(t[j]); j++;
+    }
+    // "one eighty five" style: single digit followed by tens -> hundreds
+    const vals = parts.map(p => p === 'hundred' ? 'H' : NUMW[p]);
+    if (vals.length >= 2 && typeof vals[0] === 'number' && vals[0] < 10 && typeof vals[1] === 'number' && vals[1] >= 10) {
+      total = vals[0] * 100; for (const v of vals.slice(1)) if (v !== 'H') total += v;
+    } else {
+      for (const v of vals) { if (v === 'H') cur = (cur || 1) * 100; else cur += v; }
+      total = cur;
+    }
+    out.push(String(total)); i = j;
+  }
+  return out;
+}
+
+function findExerciseIn(tokens) {
+  const text = ' ' + tokens.join(' ') + ' ';
+  let best = null, bestScore = 0;
+  for (const ex of db.exercises) {
+    const words = ex.name.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+    const norm = s => s.replace(/s$/, '');
+    const hits = words.filter(w => tokens.some(t => norm(t) === norm(w)));
+    if (!hits.length) continue;
+    // Full-name match wins; otherwise need a distinctive word (e.g. "bench", "squat")
+    const full = text.includes(' ' + words.join(' ') + ' ');
+    const score = (full ? 100 : 0) + hits.length * 10 - (words.length - hits.length) * 3;
+    const generic = ['press', 'raise', 'curl', 'row', 'extension', 'fly', 'cable', 'dumbbell', 'barbell', 'leg', 'seated'];
+    if (!full && hits.every(h => generic.includes(h))) continue;
+    if (score > bestScore) { best = ex; bestScore = score; }
+  }
+  // prefer exercises already in this workout on ties
+  return best;
+}
+
+// Returns { act, ...} describing what to do, or null.
+function parseVoice(raw) {
+  const tokens = wordsToNumbers(raw);
+  const s = ' ' + tokens.join(' ') + ' ';
+  if (/\b(undo|scratch that|cancel that|never mind)\b/.test(s)) return { act: 'undo' };
+  if (/\bnext exercise\b|^ next $/.test(s)) return { act: 'next' };
+  if (/\b(previous|last) exercise\b/.test(s)) return { act: 'prev' };
+  if (/\badd (a |another )?set\b/.test(s) && !/\d/.test(s)) return { act: 'addset' };
+  if (/\b(delete|remove) (the )?(last )?set\b/.test(s)) { const m = s.match(/set (\d+)/); return { act: 'delset', n: m ? +m[1] : null }; }
+
+  const ex = findExerciseIn(tokens);
+  let rest = tokens;
+  if (ex) {
+    const nameWords = ex.name.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).map(w => w.replace(/s$/, ''));
+    rest = tokens.filter(t => !nameWords.includes(t.replace(/s$/, '')));
+  }
+  const r = ' ' + rest.join(' ') + ' ';
+  const base = { ex };
+
+  if (/\b(same|again|repeat|ditto)\b/.test(r)) return { ...base, act: 'same' };
+  if (/^ (done|check|complete|completed|got it|finished set|log it) $/.test(r) || /\b(set done|mark done)\b/.test(r)) return { ...base, act: 'done' };
+
+  // Pull numbers with their role
+  const nums = [];
+  rest.forEach((t, i) => {
+    if (!/^\d+(\.\d+)?$/.test(t)) return;
+    const next = rest[i + 1] || '', prev = rest[i - 1] || '';
+    let role = null;
+    if (REPW.test(next)) role = 'reps';
+    else if (UNITW.test(next)) role = 'weight';
+    else if (/^sets?$/.test(next)) role = 'sets';
+    else if (prev === 'set' || prev === 'number') role = 'setno';
+    else if (/^(reps?|repetitions?)$/.test(prev)) role = 'reps';
+    else if (/^(weight|at|with)$/.test(prev)) role = 'weight';
+    else if (prev === 'of' && /^sets?$/.test(rest[i - 2] || '')) role = 'reps';
+    nums.push({ v: +t, role });
+  });
+  if (/\bsets? of\b/.test(r) || /\bfor \d+ sets\b/.test(r) || /\b\d+ sets\b/.test(r)) {
+    // "3 sets of 10 at 135" / "135 for 10 for 3 sets" / "3 sets 10 reps 135"
+  }
+  const take = role => { const n = nums.find(x => x.role === role); if (n) n.used = true; return n ? n.v : null; };
+  const setNo = take('setno'), sets = take('sets');
+  let weight = take('weight'), reps = take('reps');
+  const free = nums.filter(x => !x.used && !x.role).map(x => x.v);
+  // Unlabelled numbers: weight first then reps ("185 for 8"), unless one is already known
+  if (weight === null && reps === null) { if (free.length >= 2) { weight = free[0]; reps = free[1]; } else if (free.length === 1) reps = null, weight = null, base.lone = free[0]; }
+  else if (weight === null && free.length) weight = free[0];
+  else if (reps === null && free.length) reps = free[0];
+
+  if (setNo !== null) {
+    if (base.lone !== undefined) { // "set 2 to 190" -> guess: big number = weight, small = reps
+      if (base.lone > 30) weight = base.lone; else reps = base.lone;
+    }
+    if (weight === null && reps === null) {
+      if (/\b(done|check|complete)\b/.test(r)) return { ...base, act: 'doneN', n: setNo };
+      return null;
+    }
+    return { ...base, act: 'edit', n: setNo, weight, reps };
+  }
+  if (base.lone !== undefined) {
+    // single number: "10 reps" handled above; bare number -> reps if small and bodyweight-ish, else weight
+    if (/\bweight\b/.test(r)) weight = base.lone; else if (/\breps?\b/.test(r)) reps = base.lone;
+    else return { ...base, act: 'single', v: base.lone };
+  }
+  if (weight !== null || reps !== null) return { ...base, act: 'log', weight, reps, count: sets || 1 };
+  if (ex) return { ...base, act: 'switch' };
+  return null;
+}
+
+let voiceUndo = [];
+function curIdx(a) {
+  if (a.cur == null || a.cur >= a.exercises.length) {
+    const i = a.exercises.findIndex(e => e.sets.some(s => !s.done));
+    a.cur = i >= 0 ? i : Math.max(0, a.exercises.length - 1);
+  }
+  return a.cur;
+}
+// Apply a parsed command to the active workout. Returns a short confirmation string.
+function applyVoice(cmd) {
+  const a = db.active; if (!a) return 'Start a workout first';
+  if (cmd.act === 'undo') {
+    const snap = voiceUndo.pop(); if (!snap) return 'Nothing to undo';
+    db.active = snap; save(); return 'Undone';
+  }
+  voiceUndo.push(JSON.parse(JSON.stringify(a))); if (voiceUndo.length > 30) voiceUndo.shift();
+  if (cmd.ex) {
+    let i = a.exercises.findIndex(e => e.exId === cmd.ex.id);
+    if (i < 0) { a.exercises.push({ exId: cmd.ex.id, sets: setsFromLast(cmd.ex.id) }); i = a.exercises.length - 1; }
+    a.cur = i;
+  }
+  if (!a.exercises.length) { voiceUndo.pop(); return 'Say an exercise name first, like "bench press 135 for 10"'; }
+  const ci = curIdx(a), ex = a.exercises[ci], name = exById(ex.exId).name;
+  const nextOpen = () => ex.sets.find(s => !s.done);
+  const say = (s, w = s.weight, r = s.reps) => `${w !== '' && num(w) ? fmtN(num(w)) + ' for ' : ''}${r} ${num(r) === 1 ? 'rep' : 'reps'}`;
+  let msg;
+  switch (cmd.act) {
+    case 'switch': msg = `${name}${ex.sets.length ? '' : ''}`; break;
+    case 'next': a.cur = Math.min(ci + 1, a.exercises.length - 1); msg = exById(a.exercises[a.cur].exId).name; break;
+    case 'prev': a.cur = Math.max(ci - 1, 0); msg = exById(a.exercises[a.cur].exId).name; break;
+    case 'addset': { const p = ex.sets[ex.sets.length - 1]; ex.sets.push({ weight: p ? p.weight : '', reps: p ? p.reps : '', done: false }); msg = `${name}: added set ${ex.sets.length}`; break; }
+    case 'delset': {
+      const k = cmd.n ? cmd.n - 1 : ex.sets.length - 1;
+      if (!ex.sets[k]) { voiceUndo.pop(); return `${name} has no set ${cmd.n}`; }
+      ex.sets.splice(k, 1); msg = `${name}: removed set ${k + 1}`; break;
+    }
+    case 'done': {
+      const s = nextOpen();
+      if (!s) { voiceUndo.pop(); return `${name}: all sets already done`; }
+      if (!(num(s.reps) > 0)) { voiceUndo.pop(); return `${name}: no reps filled in for that set. Say the numbers, like "135 for 10"`; }
+      s.done = true; msg = `${name} set ${ex.sets.indexOf(s) + 1}: ${say(s)}`; break;
+    }
+    case 'doneN': {
+      const s = ex.sets[cmd.n - 1];
+      if (!s || !(num(s.reps) > 0)) { voiceUndo.pop(); return `${name}: can't complete set ${cmd.n}`; }
+      s.done = true; msg = `${name} set ${cmd.n} done`; break;
+    }
+    case 'same': {
+      const done = ex.sets.filter(s => s.done), src = done[done.length - 1] || nextOpen();
+      if (!src || !(num(src.reps) > 0)) { voiceUndo.pop(); return `${name}: nothing to repeat yet`; }
+      const tgt = nextOpen() && nextOpen() !== src ? nextOpen() : (src.done ? null : src);
+      const s = tgt || (ex.sets.push({}), ex.sets[ex.sets.length - 1]);
+      Object.assign(s, { weight: src.weight, reps: src.reps, done: true });
+      msg = `${name} set ${ex.sets.indexOf(s) + 1}: ${say(s)}`; break;
+    }
+    case 'single': {
+      // A bare number: fill whichever field the next set is missing, otherwise treat as reps.
+      const s = nextOpen() || (ex.sets.push({ weight: (ex.sets.at(-1) || {}).weight || '', reps: '', done: false }), ex.sets.at(-1));
+      if (cmd.v > 40 || (s.weight === '' && num(s.reps) > 0)) s.weight = String(cmd.v); else s.reps = String(cmd.v);
+      if (num(s.reps) > 0 && cmd.v <= 40) { s.done = true; msg = `${name} set ${ex.sets.indexOf(s) + 1}: ${say(s)}`; }
+      else msg = `${name} set ${ex.sets.indexOf(s) + 1}: weight ${fmtN(num(s.weight))}. Now say reps`;
+      break;
+    }
+    case 'log': {
+      const logged = [];
+      for (let k = 0; k < cmd.count; k++) {
+        let s = nextOpen();
+        if (!s) { const p = ex.sets[ex.sets.length - 1] || {}; s = { weight: p.weight || '', reps: p.reps || '', done: false }; ex.sets.push(s); }
+        if (cmd.weight !== null) s.weight = String(cmd.weight);
+        if (cmd.reps !== null) s.reps = String(cmd.reps);
+        if (num(s.reps) > 0) { s.done = true; logged.push(ex.sets.indexOf(s) + 1); }
+      }
+      const s = ex.sets[(logged.at(-1) || 1) - 1];
+      msg = logged.length ? `${name} ${logged.length > 1 ? `sets ${logged[0]} to ${logged.at(-1)}` : `set ${logged[0]}`}: ${say(s)}`
+                          : `${name}: weight set to ${fmtN(num(cmd.weight))}. Now say reps`;
+      break;
+    }
+    case 'edit': {
+      let s = ex.sets[cmd.n - 1];
+      if (!s) { if (cmd.n === ex.sets.length + 1) { s = { weight: '', reps: '', done: false }; ex.sets.push(s); } else { voiceUndo.pop(); return `${name} has no set ${cmd.n}`; } }
+      if (cmd.weight !== null) s.weight = String(cmd.weight);
+      if (cmd.reps !== null) s.reps = String(cmd.reps);
+      if (num(s.reps) > 0) s.done = true;
+      msg = `${name} set ${cmd.n} changed to ${say(s)}`; break;
+    }
+  }
+  save(); return msg;
+}
+
+function speak(text) {
+  if (!db.voiceSpeak || !('speechSynthesis' in window)) return;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.replace(/×/g, ' for ')); u.rate = 1.1; speechSynthesis.speak(u); } catch {}
+}
+function runVoiceText(text) {
+  const cmd = parseVoice(text);
+  const msg = cmd ? applyVoice(cmd) : `Didn't catch a command in "${text}"`;
+  render(); voiceFeedback(text, msg); speak(msg);
+  const c = $('.card.cur'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function voiceFeedback(heard, msg) {
+  let el = $('#vfb');
+  if (!el) { el = document.createElement('div'); el.id = 'vfb'; el.className = 'vfb'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="muted small">Heard: “${esc(heard)}”</div><div><b>${esc(msg)}</b></div>`;
+  el.style.display = 'block'; clearTimeout(el._t); el._t = setTimeout(() => el.style.display = 'none', 4000);
+}
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recog = null, listening = false;
+function startListening() {
+  if (!SR || db.voiceTyped) return typedVoice();
+  if (listening) { recog && recog.stop(); return; }
+  recog = new SR(); recog.lang = navigator.language || 'en-US'; recog.interimResults = true; recog.maxAlternatives = 3;
+  const btn = $('#mic'); let finalText = '', gotResult = false;
+  recog.onstart = () => { listening = true; btn && btn.classList.add('on'); voiceFeedback('…', 'Listening'); };
+  recog.onresult = e => {
+    const res = e.results[e.results.length - 1];
+    if (!res.isFinal) { voiceFeedback(res[0].transcript, 'Listening'); return; }
+    gotResult = true;
+    // Use the first alternative that parses to a command
+    const alts = Array.from(res).map(r => r.transcript);
+    finalText = alts.find(t => parseVoice(t)) || alts[0];
+  };
+  recog.onerror = e => {
+    listening = false; btn && btn.classList.remove('on');
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'audio-capture') {
+      toast('Speech recognition unavailable here. Using keyboard dictation.'); typedVoice();
+    } else if (e.error === 'no-speech') voiceFeedback('…', 'Didn\'t hear anything. Tap the mic and try again');
+  };
+  recog.onend = () => { listening = false; btn && btn.classList.remove('on'); if (gotResult && finalText) runVoiceText(finalText); };
+  try { recog.start(); } catch { typedVoice(); }
+}
+// Fallback for browsers without speech recognition (e.g. some iPhone home-screen apps):
+// a text box where the keyboard's own mic button does the dictation.
+function typedVoice() {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal"><div class="row between"><h2>Voice command</h2><button class="icon" id="x">✕</button></div>
+    <p class="muted small">Tap the 🎤 on your keyboard and speak, then tap Go.</p>
+    <div class="row"><input id="vt" placeholder='e.g. "185 for 8"' enterkeyhint="go" autocomplete="off"><button class="btn" id="vgo">Go</button></div>
+    ${voiceHelpHTML()}</div>`;
+  document.body.appendChild(bg);
+  const close = () => bg.remove();
+  bg.onclick = e => { if (e.target === bg) close(); };
+  $('#x', bg).onclick = close;
+  const go = () => { const t = $('#vt', bg).value.trim(); if (t) { runVoiceText(t); $('#vt', bg).value = ''; } };
+  $('#vgo', bg).onclick = go;
+  $('#vt', bg).onkeydown = e => { if (e.key === 'Enter') go(); };
+  setTimeout(() => $('#vt', bg).focus(), 50);
+}
+function voiceHelpHTML() {
+  return `<div class="muted small" style="margin-top:10px;line-height:1.7"><b>Things you can say</b><br>
+    “185 for 8” or “8 reps at 185” logs the next set<br>
+    “3 sets of 10 at 135” logs several sets<br>
+    “Bench press 225 for 5” switches exercise and logs<br>
+    “Done” completes the next set as filled in<br>
+    “Same again” repeats your last set<br>
+    “Set 2 to 190 for 6” changes a set<br>
+    “Next exercise”, “Add set”, “Delete last set”, “Undo”</div>`;
 }
 
 // ---------- Boot ----------

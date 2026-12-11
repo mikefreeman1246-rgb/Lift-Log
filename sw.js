@@ -1,5 +1,5 @@
 // Network-first so updates show up right away; falls back to cache offline (e.g. at the gym).
-const CACHE = 'liftlog-v2';
+const CACHE = 'liftlog-v3';
 const FILES = ['./', 'index.html', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
